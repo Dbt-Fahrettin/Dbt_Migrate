@@ -70,6 +70,9 @@ export function ConsolePage() {
     const [datNames, setDatNames] = useState<string[] | null>(null);
     const [dbtMigrations, setDbtMigrations] = useState<DbtMigrationGroups | null>(null);
     const [dbtMigrationName, setDbtMigrationName] = useState('');
+    // EF migration'a bağlı (zaman damgalı) adımlar migrate-all ile kendiliğinden koşar; listede yalnız
+    // yeniden çalıştırmak gerekirse gösterilir.
+    const [showVersioned, setShowVersioned] = useState(false);
 
     const [functionName, setFunctionName] = useState('');
     const [docStartDate, setDocStartDate] = useState('');
@@ -132,7 +135,9 @@ export function ConsolePage() {
     const usesVknList = isPortalUsageOperation(kind);
     const usesOnlyMissing = kind === OPERATION_KINDS.migrationTracking;
 
-    const migrationCount = dbtMigrations ? dbtMigrations.versioned.length + dbtMigrations.standalone.length : 0;
+    const migrationCount = dbtMigrations
+        ? dbtMigrations.standalone.length + (showVersioned ? dbtMigrations.versioned.length : 0)
+        : 0;
 
     const startHint =
         kind === OPERATION_KINDS.migrationHistory
@@ -213,9 +218,9 @@ export function ConsolePage() {
         const groups = groupDbtMigrationNames(names);
 
         setDbtMigrations(groups);
-        // En güncel SÜRÜM migration'ı hazır seçili gelsin; bağımsız işlemler (AllFunctions gibi)
-        // kronolojik değildir, kendiliğinden seçilmemeli.
-        setDbtMigrationName(groups.latest);
+        // Sürüm migration'ları varsayılan olarak listede yok: hiçbir adım kendiliğinden seçili gelmez.
+        // "EF migration'a bağlı olanları göster" açıksa en güncel sürüm migration'ı hazır seçilir.
+        setDbtMigrationName(showVersioned ? groups.latest : '');
 
         log.addLine(`Dbt migrations ok - ${names.length} adet`);
         log.addLine(`Sürüm migration'ı : ${groups.versioned.length}`);
@@ -636,8 +641,8 @@ export function ConsolePage() {
                                 className={`${selectClass} font-mono text-xs`}
                             >
                                 <option value="">—</option>
-                                {dbtMigrations && dbtMigrations.versioned.length > 0 && (
-                                    <optgroup label="Sürüm migration'ları (yeniden eskiye)">
+                                {dbtMigrations && showVersioned && dbtMigrations.versioned.length > 0 && (
+                                    <optgroup label="EF migration'a bağlı (yeniden eskiye)">
                                         {dbtMigrations.versioned.map((name) => (
                                             <option key={name} value={name}>
                                                 {formatMigrationLabel(name)}
@@ -655,6 +660,27 @@ export function ConsolePage() {
                                     </optgroup>
                                 )}
                             </select>
+                            <label className="mt-2 flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
+                                <input
+                                    type="checkbox"
+                                    className="mt-0.5"
+                                    checked={showVersioned}
+                                    disabled={isRunning}
+                                    onChange={(e) => {
+                                        setShowVersioned(e.target.checked);
+
+                                        // Gizlenen bir sürüm adımı seçili kalmasın.
+                                        if (!e.target.checked && dbtMigrations?.versioned.includes(dbtMigrationName)) {
+                                            setDbtMigrationName('');
+                                        }
+                                    }}
+                                />
+                                <span>
+                                    EF migration'a bağlı adımları da göster
+                                    {dbtMigrations ? ` (${dbtMigrations.versioned.length})` : ''} — normalde migrate ile
+                                    kendiliğinden koşar; yalnız yeniden çalıştırmak için.
+                                </span>
+                            </label>
                             <button
                                 type="button"
                                 onClick={loadDbtMigrations}
@@ -824,7 +850,9 @@ export function ConsolePage() {
                     isRunning={isRunning}
                     requiresConfirmation={environment.requiresConfirmation}
                     migrationNames={
-                        dbtMigrations ? [...dbtMigrations.standalone, ...dbtMigrations.versioned] : ['ModelIndexes']
+                        dbtMigrations
+                            ? [...dbtMigrations.standalone, ...(showVersioned ? dbtMigrations.versioned : [])]
+                            : ['ModelIndexes']
                     }
                     envKey={environment.key}
                     onRun={handleTemplateRun}

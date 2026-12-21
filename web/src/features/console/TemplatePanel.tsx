@@ -37,25 +37,97 @@ const smallButton =
 export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames, envKey, onRun }: Props) {
     const [userTemplates, setUserTemplates] = useState<MigrationTemplate[]>(() => loadUserTemplates());
     const [hiddenIds, setHiddenIds] = useState<string[]>(() => loadHiddenIds());
-    const templates = templatesForEnv(allTemplates(userTemplates), envKey).filter((d) => !hiddenIds.includes(d.id));
+    const saved = templatesForEnv(allTemplates(userTemplates), envKey).filter((d) => !hiddenIds.includes(d.id));
     const hiddenCount = templatesForEnv(allTemplates(userTemplates), envKey).filter((d) => hiddenIds.includes(d.id)).length;
     // Açılışta hiçbir şablon seçili gelmez: yanlışlıkla çalıştırmayı önler.
     const [selectedId, setSelectedId] = useState('');
     const [error, setError] = useState('');
 
-    const selected = templates.find((d) => d.id === selectedId) ?? null;
+    // Düzenlenen şablonun çalışma kopyası. Yalnız bellekte durur; "Kaydet" demeden depoya yazılmaz, bu yüzden
+    // yeni (kaydedilmemiş) bir şablon sonraki oturumlarda görünmez.
+    const [draft, setDraft] = useState<MigrationTemplate | null>(null);
+    const [draftIsNew, setDraftIsNew] = useState(false);
+
+    const templates = draft && draftIsNew ? [...saved, draft] : saved;
+    const selected = draft && selectedId === draft.id ? draft : (saved.find((d) => d.id === selectedId) ?? null);
+    const isEditing = !!draft && selected?.id === draft.id;
+    const isDirty =
+        !!draft &&
+        (draftIsNew || JSON.stringify(draft) !== JSON.stringify(userTemplates.find((d) => d.id === draft.id) ?? null));
 
     function commit(next: MigrationTemplate[]) {
         setUserTemplates(next);
         saveUserTemplates(next);
     }
 
+    /** Kaydedilmemiş değişiklik varsa atılmasını onaylatır; true dönerse devam edilebilir. */
+    function confirmDiscard(): boolean {
+        return !isDirty || globalThis.confirm('Kaydedilmemiş değişiklikler atılsın mı?');
+    }
+
+    function clearDraft() {
+        setDraft(null);
+        setDraftIsNew(false);
+    }
+
     function updateSelected(patch: (template: MigrationTemplate) => MigrationTemplate) {
-        if (!selected) {
+        setDraft((cur) => (cur ? patch(cur) : cur));
+    }
+
+    function select(id: string) {
+        if (id !== selectedId && !confirmDiscard()) {
             return;
         }
 
-        commit(userTemplates.map((d) => (d.id === selected.id ? patch(d) : d)));
+        if (!draft || id !== draft.id) {
+            clearDraft();
+        }
+
+        setSelectedId(id);
+        setError('');
+    }
+
+    function startEdit() {
+        if (!selected || selected.isBuiltIn) {
+            return;
+        }
+
+        setDraft({ ...selected, steps: selected.steps.map((d) => ({ ...d })) });
+        setDraftIsNew(false);
+        setError('');
+    }
+
+    function saveDraft() {
+        if (!draft) {
+            return;
+        }
+
+        const name = draft.name.trim();
+        const problem = name ? validateTemplate(draft) : 'Şablon adı boş olamaz.';
+
+        setError(problem);
+
+        if (problem) {
+            return;
+        }
+
+        const final = { ...draft, name };
+
+        commit(draftIsNew ? [...userTemplates, final] : userTemplates.map((d) => (d.id === final.id ? final : d)));
+        clearDraft();
+    }
+
+    function cancelDraft() {
+        if (!confirmDiscard()) {
+            return;
+        }
+
+        if (draftIsNew) {
+            setSelectedId('');
+        }
+
+        clearDraft();
+        setError('');
     }
 
     function updateStep(index: number, patch: Partial<TemplateStep>) {
@@ -82,10 +154,17 @@ export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames,
             return;
         }
 
+        if (!confirmDiscard()) {
+            return;
+        }
+
+        // Kopya kaydedilene kadar yalnız bellekte: "Kaydet" ile kalıcı olur.
         const copy = copyTemplate(selected, `${selected.name} (kopya)`, envKey);
 
-        commit([...userTemplates, copy]);
+        setDraft(copy);
+        setDraftIsNew(true);
         setSelectedId(copy.id);
+        setError('');
     }
 
     function removeSelected() {
@@ -96,6 +175,8 @@ export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames,
         if (!globalThis.confirm(`"${selected.name}" şablonu silinsin mi?`)) {
             return;
         }
+
+        clearDraft();
 
         if (selected.isBuiltIn) {
             const next = [...hiddenIds, selected.id];
@@ -132,7 +213,7 @@ export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames,
         }
     }
 
-    const editable = !!selected && !selected.isBuiltIn && !isRunning;
+    const editable = isEditing && !isRunning;
 
     return (
         <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -142,10 +223,7 @@ export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames,
 
             <select
                 value={selected?.id ?? ''}
-                onChange={(e) => {
-                    setSelectedId(e.target.value);
-                    setError('');
-                }}
+                onChange={(e) => select(e.target.value)}
                 disabled={isRunning}
                 className={selectClass}
             >
@@ -154,13 +232,21 @@ export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames,
                     <option key={d.id} value={d.id}>
                         {d.name}
                         {d.isBuiltIn ? ' (yerleşik)' : ''}
+                        {draft && draftIsNew && d.id === draft.id ? ' (kaydedilmedi)' : ''}
                     </option>
                 ))}
             </select>
 
             {selected?.isBuiltIn && (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Yerleşik şablon değiştirilemez; ayarlamak için “Kopya” açın. Silerseniz yalnız bu tarayıcıda gizlenir.
+                    Yerleşik şablon değiştirilemez; ayarlamak için “Kopya” açın (Kaydet'e kadar yalnız bellekte durur). Silerseniz yalnız bu tarayıcıda gizlenir.
+                </p>
+            )}
+
+            {isEditing && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                    {draftIsNew ? 'Yeni şablon henüz kaydedilmedi. ' : 'Değişiklikler henüz kaydedilmedi. '}
+                    “Kaydet” demeden başka şablona geçerseniz ya da sayfayı yenilerseniz atılır.
                 </p>
             )}
 
@@ -309,6 +395,22 @@ export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames,
                 </button>
             )}
 
+            {isEditing && (
+                <div className="flex gap-2">
+                    <button
+                        type="button"
+                        onClick={saveDraft}
+                        disabled={isRunning}
+                        className="flex-1 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                        Kaydet
+                    </button>
+                    <button type="button" className={smallButton} onClick={cancelDraft} disabled={isRunning}>
+                        Vazgeç
+                    </button>
+                </div>
+            )}
+
             <div className="flex gap-2">
                 <button
                     type="button"
@@ -324,7 +426,12 @@ export function TemplatePanel({ isRunning, requiresConfirmation, migrationNames,
                 <button type="button" className={smallButton} onClick={makeCopy} disabled={isRunning || !selected}>
                     Kopya
                 </button>
-                {selected && (
+                {selected && !selected.isBuiltIn && !isEditing && (
+                    <button type="button" className={smallButton} onClick={startEdit} disabled={isRunning}>
+                        Düzenle
+                    </button>
+                )}
+                {selected && !isEditing && (
                     <button type="button" className={smallButton} onClick={removeSelected} disabled={isRunning}>
                         Sil
                     </button>
